@@ -1098,6 +1098,64 @@ class ProjectDOL:
             f"\t- Windows 游戏编译完成，位于 {self.game_dir / 'Degrees of Lewdity.html'}"
         )
 
+    def _ensure_game_npm_packages(self):
+        """Freshly extracted DOL trees have no node_modules.
+
+        DOL/compile.sh runs `npm ls --depth=0` and aborts when devDependencies
+        are missing. Install them from the bundled lockfile before compiling.
+        """
+        if not (self.game_dir / "package.json").exists():
+            return
+        if shutil.which("npm") is None:
+            logger.warning("\t- npm 未安装，跳过游戏 npm 依赖检查")
+            return
+
+        npm_cache = DIR_TEMP_ROOT / "npm-cache"
+        npm_cache.mkdir(parents=True, exist_ok=True)
+        npm_env = os.environ.copy()
+        # The default ~/.npm may be read-only in sandboxed/local build environments.
+        npm_env["npm_config_cache"] = str(npm_cache)
+        npm_env["NPM_CONFIG_CACHE"] = str(npm_cache)
+
+        check = subprocess.run(
+            ["npm", "ls", "--depth=0"],
+            cwd=self.game_dir,
+            env=npm_env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        if check.returncode == 0:
+            return
+
+        if (self.game_dir / "package-lock.json").exists():
+            cmd = [
+                "npm",
+                "ci",
+                "--include=dev",
+                "--ignore-scripts",
+                "--no-audit",
+                "--no-fund",
+            ]
+        else:
+            cmd = [
+                "npm",
+                "install",
+                "--include=dev",
+                "--ignore-scripts",
+                "--no-audit",
+                "--no-fund",
+            ]
+
+        logger.info("\t- 正在安装游戏 npm 依赖 ...")
+        subprocess.run(cmd, cwd=self.game_dir, env=npm_env, check=True)
+        subprocess.run(
+            ["npm", "ls", "--depth=0"],
+            cwd=self.game_dir,
+            env=npm_env,
+            stdout=subprocess.DEVNULL,
+            check=True,
+        )
+
     def _compile_for_linux(self):
         if GITHUB_ACTION_DEV:
             tweego_exe = (
@@ -1109,13 +1167,19 @@ class ProjectDOL:
             tweego_exe_file.chmod(tweego_exe_file.stat().st_mode | stat.S_IEXEC)
             tweego_compile_sh = self.game_dir / "compile.sh"
             tweego_compile_sh.chmod(tweego_compile_sh.stat().st_mode | stat.S_IEXEC)
-        subprocess.Popen(
-            "bash ./compile.sh", env=os.environ, shell=True, cwd=self.game_dir
+        self._ensure_game_npm_packages()
+        subprocess.run(
+            ["bash", "./compile.sh"],
+            env=os.environ.copy(),
+            cwd=self.game_dir,
+            check=True,
         )
-        time.sleep(5)
-        logger.info(
-            f"\t- Linux 游戏编译完成，位于 {self.game_dir / 'Degrees of Lewdity.html'}"
-        )
+        compiled_html = self.game_dir / "Degrees of Lewdity.html"
+        if not compiled_html.exists():
+            raise FileNotFoundError(
+                f"compile.sh 已结束但未生成预期文件: {compiled_html}"
+            )
+        logger.info(f"\t- Linux 游戏编译完成，位于 {compiled_html}")
 
     def _compile_for_mobile(self):
         """android"""
