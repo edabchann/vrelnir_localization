@@ -60,41 +60,68 @@ class ProjectDOL:
 
     """ 获取最新版本 """
 
+    def _git_repo_is_valid(self) -> bool:
+        """检查本地 DOL Git 仓库是否是完整可用的 checkout。"""
+        if not (self.DIR_GIT_REPO / ".git").exists() or not (self.DIR_GIT_REPO / "version").exists():
+            return False
+        try:
+            probe = subprocess.run(
+                ["git", "rev-parse", "--verify", "HEAD"],
+                cwd=str(self.DIR_GIT_REPO),
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=10,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+        return probe.returncode == 0
+
     async def fetch_latest_version(self, is_quiet: bool = True):
         # 根据 type 决定拉取哪个分支
         branch = self.get_type("master", "dev")
         repo_url = "https://gitgud.io/Vrelnir/degrees-of-lewdity.git"
 
         try:
+            # 被中断的浅克隆会留下 .git 但没有 version/HEAD。
+            # 这种情况必须删掉重新克隆，不能误走 git pull。
+            if self.DIR_GIT_REPO.exists() and not self._git_repo_is_valid():
+                logger.warning("检测到不完整的本地 Git 仓库，删除后重新克隆...")
+                shutil.rmtree(self.DIR_GIT_REPO, ignore_errors=True)
+
+            git_env = os.environ.copy()
+            git_env["GIT_TERMINAL_PROMPT"] = "0"
+
             if not self.DIR_GIT_REPO.exists():
-                logger.info(f"🚚 正在通过 Git 浅克隆仓库分支 [{branch}]...")
-                # 使用 subprocess.run 调用系统自带的 git 命令
+                logger.info(
+                    f"🚚 正在通过 Git 浅克隆仓库分支 [{branch}]..."
+                    "（DOL 仓库约 200MB，首次需要数十秒，下面会持续显示进度）"
+                )
+                # 不捕获输出，让 git 的 --progress 实时显示在终端。
                 process = subprocess.run(
                     [
                         "git",
                         "clone",
                         "--depth=1",
+                        "--progress",
                         "-b",
                         branch,
                         repo_url,
                         str(self.DIR_GIT_REPO),
                     ],
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
+                    env=git_env,
                     text=True,
                 )
             else:
-                logger.info(f"🔄 本地 Git 仓库已存在，正在执行 git pull 更新...")
+                logger.info("🔄 本地 Git 仓库已存在，正在执行 git pull 更新...")
                 process = subprocess.run(
-                    ["git", "pull"],
+                    ["git", "pull", "--progress"],
                     cwd=str(self.DIR_GIT_REPO),
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
+                    env=git_env,
                     text=True,
                 )
 
             if process.returncode != 0:
-                logger.error(f"Git 操作失败: {process.stderr}")
+                logger.error(f"Git 操作失败，退出码: {process.returncode}")
                 raise RuntimeError(
                     "本地 Git 命令执行失败，请检查系统是否安装 git 或网络是否能挂代理连通 gitgud。"
                 )
@@ -881,8 +908,8 @@ class ProjectDOL:
 
     async def get_lastest_commit(self) -> None:
         """利用本地 Git 仓库获取最新的 commit 信息（替换原有的 httpx 请求，解决 403 拦截）"""
-        if not self.DIR_GIT_REPO.exists():
-            logger.error("本地 Git 仓库尚未初始化，无法获取 commit！")
+        if not self._git_repo_is_valid():
+            logger.info("本地 Git 仓库尚未初始化或不完整，跳过 commit 检测。")
             return None
 
         # 1. 使用 git log 获取本地最新分支的 commit hash
